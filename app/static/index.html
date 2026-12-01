@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Todo List — FastAPI demo</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e6e8ec; --muted:#8a93a3; --acc:#4f8cff; --ok:#3fb950; --warn:#f0883e; --bad:#f85149; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:760px; margin:40px auto; padding:0 16px; }
+  h1 { margin:0 0 4px; font-size:26px; } .sub { color:var(--muted); margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
+  input, select, button, textarea { font:inherit; color:var(--text); background:#0f1115; border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  button { background:var(--acc); border-color:var(--acc); color:#fff; cursor:pointer; } button.ghost { background:transparent; color:var(--text); border-color:var(--line); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; } .row > input[type=text], .row > input[type=email], .row > input[type=password] { flex:1; min-width:160px; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; } .stat { text-align:center; } .stat b { display:block; font-size:22px; } .stat span { color:var(--muted); font-size:13px; }
+  ul { list-style:none; padding:0; margin:0; } li { display:flex; gap:10px; align-items:center; padding:10px 0; border-bottom:1px solid var(--line); }
+  li:last-child { border-bottom:0; } li .t { flex:1; } li.done .t { text-decoration:line-through; color:var(--muted); }
+  .pill { font-size:12px; padding:2px 8px; border-radius:99px; border:1px solid var(--line); color:var(--muted); }
+  .p-high { color:var(--bad); border-color:var(--bad); } .p-medium { color:var(--warn); border-color:var(--warn); } .p-low { color:var(--ok); border-color:var(--ok); }
+  .overdue { color:var(--bad); font-size:12px; } .msg { color:var(--bad); min-height:22px; margin-top:8px; } .muted { color:var(--muted); } a { color:var(--acc); }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Todo List</h1>
+  <p class="sub">A small client for the FastAPI backend · <a href="/docs">API docs (Swagger)</a></p>
+
+  <section id="auth" class="card">
+    <div class="row">
+      <input id="email" type="email" placeholder="email@example.com" autocomplete="username">
+      <input id="password" type="password" placeholder="password (min 8 chars)" autocomplete="current-password">
+      <button id="login">Log in</button>
+      <button id="register" class="ghost">Register</button>
+    </div>
+    <div id="authMsg" class="msg"></div>
+  </section>
+
+  <section id="app" class="hidden">
+    <div class="card row" style="justify-content:space-between">
+      <span>Signed in as <b id="who"></b></span>
+      <button id="logout" class="ghost">Log out</button>
+    </div>
+
+    <div class="card stats" id="stats"></div>
+
+    <form id="add" class="card row">
+      <input id="title" type="text" placeholder="What needs to be done?" required maxlength="200">
+      <select id="priority"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select>
+      <input id="due" type="date">
+      <button>Add</button>
+    </form>
+
+    <div class="card">
+      <div class="row" style="margin-bottom:8px">
+        <input id="q" type="text" placeholder="Search…">
+        <select id="filter"><option value="">All</option><option value="false">Active</option><option value="true">Completed</option></select>
+        <select id="sort"><option value="created_at">Newest</option><option value="due_date">Due date</option><option value="priority">Priority</option></select>
+      </div>
+      <ul id="list"></ul>
+      <p id="empty" class="muted hidden">No todos yet.</p>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let token = localStorage.getItem("token");
+
+async function api(path, opts = {}) {
+  const headers = opts.headers || {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
+  const res = await fetch(path, { ...opts, headers });
+  if (res.status === 401 && token) { logout(); throw new Error("Session expired, please log in again."); }
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const detail = Array.isArray(err.detail) ? err.detail.map(d => d.msg).join("; ") : err.detail;
+    throw new Error(detail || `Request failed (${res.status})`);
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+async function login() {
+  const body = new URLSearchParams({ username: $("email").value, password: $("password").value });
+  const data = await api("/api/auth/login", { method: "POST", body });
+  token = data.access_token; localStorage.setItem("token", token); await start();
+}
+
+function logout() { token = null; localStorage.removeItem("token"); $("app").classList.add("hidden"); $("auth").classList.remove("hidden"); }
+
+async function start() {
+  const me = await api("/api/auth/me");
+  $("who").textContent = me.email;
+  $("auth").classList.add("hidden"); $("app").classList.remove("hidden");
+  await refresh();
+}
+
+async function refresh() {
+  const params = new URLSearchParams({ sort: $("sort").value, desc: $("sort").value === "created_at" || $("sort").value === "priority", limit: 100 });
+  if ($("q").value) params.set("q", $("q").value);
+  if ($("filter").value) params.set("completed", $("filter").value);
+  const [page, s] = await Promise.all([api(`/api/todos?${params}`), api("/api/todos/stats")]);
+
+  $("stats").innerHTML = [["Total", s.total], ["Active", s.pending], ["Overdue", s.overdue], ["Done", `${s.completion_rate}%`]]
+    .map(([k, v]) => `<div class="stat"><b>${v}</b><span>${k}</span></div>`).join("");
+
+  const list = $("list"); list.innerHTML = "";
+  $("empty").classList.toggle("hidden", page.items.length > 0);
+  for (const t of page.items) {
+    const li = document.createElement("li");
+    if (t.completed) li.classList.add("done");
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = t.completed;
+    cb.onchange = () => api(`/api/todos/${t.id}`, { method: "PATCH", json: { completed: cb.checked } }).then(refresh);
+    const title = document.createElement("span"); title.className = "t"; title.textContent = t.title;
+    const pill = document.createElement("span"); pill.className = `pill p-${t.priority}`; pill.textContent = t.priority;
+    li.append(cb, title, pill);
+    if (t.due_date) { const d = document.createElement("span"); d.className = t.overdue ? "overdue" : "muted"; d.textContent = (t.overdue ? "overdue · " : "") + t.due_date; li.append(d); }
+    const del = document.createElement("button"); del.className = "ghost"; del.textContent = "✕"; del.title = "Delete";
+    del.onclick = () => api(`/api/todos/${t.id}`, { method: "DELETE" }).then(refresh);
+    li.append(del); list.append(li);
+  }
+}
+
+const showAuthError = (e) => { $("authMsg").textContent = e.message; };
+$("login").onclick = () => login().catch(showAuthError);
+$("register").onclick = () => api("/api/auth/register", { method: "POST", json: { email: $("email").value, password: $("password").value } })
+  .then(login).catch(showAuthError);
+$("logout").onclick = logout;
+$("add").onsubmit = (e) => {
+  e.preventDefault();
+  api("/api/todos", { method: "POST", json: { title: $("title").value, priority: $("priority").value, due_date: $("due").value || null } })
+    .then(() => { $("title").value = ""; $("due").value = ""; refresh(); }).catch(e => alert(e.message));
+};
+let timer; $("q").oninput = () => { clearTimeout(timer); timer = setTimeout(refresh, 250); };
+$("filter").onchange = refresh; $("sort").onchange = refresh;
+if (token) start().catch(logout);
+</script>
+</body>
+</html>
